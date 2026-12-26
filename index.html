@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="az">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
+<title>QAÇDI-TUTDU</title>
+<meta name="description" content="Dostlarınla brauzerdə oynanan onlayn qaçdı-tutdu. Quraşdırmaq lazım deyil: link göndər və oyna.">
+<meta property="og:title" content="QAÇDI-TUTDU">
+<meta property="og:description" content="Dostlarınla brauzerdə oynanan onlayn qaçdı-tutdu.">
+<meta property="og:image" content="cover.jpg">
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; background: #12161d; color: #f4efe4; font-family: "Segoe UI", system-ui, sans-serif; }
+#canvas { display: block; position: absolute; inset: 0; outline: none; }
+#load { position: fixed; inset: 0; background: linear-gradient(90deg, #0d1117f2 0%, #0d1117b0 45%, #0d111740 100%), #12161d url(cover.jpg) center/cover; display: flex; flex-direction: column; justify-content: center; padding: 0 clamp(24px, 6vw, 90px); }
+#load h1 { font-size: clamp(48px, 9vw, 92px); line-height: .95; font-weight: 900; margin: 0 0 32px; }
+#load h1 span { color: #f0482f; display: block; }
+#bar { width: min(420px, 80vw); height: 8px; border-radius: 4px; background: #ffffff26; overflow: hidden; }
+#fill { height: 100%; width: 0; background: #f6b93b; transition: width .2s; }
+#note { margin: 16px 0 0; max-width: 420px; font-size: 17px; line-height: 1.45; }
+</style>
+<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
+<link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
+
+</head>
+<body>
+<canvas id="canvas" tabindex="0">Brauzerin bu oyunu dəstəkləmir.</canvas>
+<div id="load"><h1>QAÇDI<span>TUTDU</span></h1><div id="bar"><div id="fill"></div></div><p id="note" role="status">Oyun yüklənir…</p></div>
+<script>
+// Browsers stop drawing tabs that are hidden or covered. The host's tab runs the match for
+// everybody, so whenever real frames stop coming, a worker's timer drives them instead.
+(() => {
+	const real = window.requestAnimationFrame.bind(window), cancel = window.cancelAnimationFrame.bind(window);
+	const waiting = new Map(); let next = 1, seen = performance.now();
+	const fire = id => { const w = waiting.get(id); if (!w) return; waiting.delete(id); cancel(w.raf); w.cb(performance.now()); };
+	window.requestAnimationFrame = cb => { const id = next++, w = { cb }; waiting.set(id, w); w.raf = real(() => { seen = performance.now(); fire(id); }); return id; };
+	window.cancelAnimationFrame = id => { const w = waiting.get(id); if (w) { cancel(w.raf); waiting.delete(id); } };
+	const worker = new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 33)'], { type: 'text/javascript' })));
+	worker.onmessage = () => { if (document.hidden || performance.now() - seen > 120) for (const id of [...waiting.keys()]) fire(id); };
+})();
+
+// Voice between friends: one audio link per pair of players, microphone muted until the key is held.
+window.QTVoice = (() => {
+	const ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
+	const peers = new Map(); let tell = () => {}, track = null, talking = false, loud = 1, asking = false;
+	const say = (id, m) => tell('signal', id, JSON.stringify(m));
+	function link(id) {
+		drop(id);
+		const p = { pc: new RTCPeerConnection({ iceServers: ICE }), el: new Audio(), sender: null, early: [], queue: Promise.resolve() };
+		p.el.autoplay = true; p.el.volume = loud; peers.set(id, p);
+		p.pc.ontrack = e => { p.el.srcObject = new MediaStream([e.track]); p.el.play().catch(() => {}); };
+		p.pc.onicecandidate = e => { if (e.candidate && peers.get(id) === p) say(id, { c: e.candidate }); };
+		p.pc.onconnectionstatechange = () => { if (p.pc.connectionState === 'failed' && p.caller && peers.get(id) === p) setTimeout(() => { if (peers.get(id) === p) call(id); }, 1500); };
+		return p;
+	}
+	async function call(id) {
+		const p = link(id); p.caller = true;
+		p.sender = p.pc.addTransceiver('audio', { direction: 'sendrecv' }).sender;
+		if (track) p.sender.replaceTrack(track);
+		await p.pc.setLocalDescription(await p.pc.createOffer());
+		say(id, { d: p.pc.localDescription });
+	}
+	async function take(id, m) {
+		let p = peers.get(id);
+		if (m.d && m.d.type === 'offer') p = link(id);
+		if (!p) return;
+		if (m.d) {
+			await p.pc.setRemoteDescription(m.d);
+			if (m.d.type === 'offer') {
+				const t = p.pc.getTransceivers()[0]; t.direction = 'sendrecv'; p.sender = t.sender;
+				if (track) p.sender.replaceTrack(track);
+				await p.pc.setLocalDescription(await p.pc.createAnswer());
+				say(id, { d: p.pc.localDescription });
+			}
+			for (const c of p.early.splice(0)) await p.pc.addIceCandidate(c);
+		} else if (m.c) {
+			if (p.pc.remoteDescription) await p.pc.addIceCandidate(m.c); else p.early.push(m.c);
+		}
+	}
+	function drop(id) { const p = peers.get(id); if (p) { peers.delete(id); p.pc.close(); p.el.srcObject = null; } }
+	let chain = Promise.resolve();
+	const wake = () => { for (const p of peers.values()) if (p.el.srcObject && p.el.paused) p.el.play().catch(() => {}); };
+	addEventListener('pointerdown', wake, true); addEventListener('keydown', wake, true);
+	return {
+		peers,
+		start(cb) { tell = cb; },
+		call_peer(id) { call(id).catch(console.warn); },
+		hear(id, text) { chain = chain.then(() => take(id, JSON.parse(text))).catch(console.warn); },
+		drop,
+		async mic() {
+			if (track || asking) return;
+			if (!navigator.mediaDevices) { tell('mic', 'denied'); return; }
+			asking = true; tell('mic', 'asking');
+			try {
+				const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+				track = s.getAudioTracks()[0]; track.enabled = talking;
+				track.onended = () => { track = null; tell('mic', 'off'); };
+				for (const p of peers.values()) if (p.sender) p.sender.replaceTrack(track);
+				tell('mic', 'on');
+			} catch (e) { tell('mic', 'denied'); }
+			asking = false;
+		},
+		talk(on) { talking = on; if (track) track.enabled = on; },
+		volume(v) { loud = Math.min(1, Math.max(0, v)); for (const p of peers.values()) p.el.volume = loud; },
+	};
+})();
+
+// Leaving in the middle of a match by accident would close the room for everybody.
+window.QTGuard = false;
+addEventListener('pagehide', () => window.QTLeave && window.QTLeave());
+addEventListener('beforeunload', e => { if (window.QTGuard) { e.preventDefault(); e.returnValue = ''; } });
+</script>
+<script src="index.js"></script>
+<script>
+(() => {
+	const config = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":32871340,"index.wasm":39513091},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4}, note = document.getElementById('note'), fill = document.getElementById('fill'), box = document.getElementById('load');
+	const missing = Engine.getMissingFeatures({ threads: false });
+	if (missing.length) { note.textContent = 'Bu brauzer oyunu aça bilmir. Kompüterdə yeni Chrome, Edge və ya Firefox ilə yoxla.'; return; }
+	if (matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches) { note.textContent = 'Oyun klaviatura və siçan tələb edir. Bu linki kompüterdə aç.'; document.getElementById('bar').style.display = 'none'; return; }
+	new Engine(config).startGame({ onProgress(now, all) {
+		if (all > 0) { fill.style.width = (now / all * 100) + '%'; note.textContent = now < all ? 'Oyun yüklənir… ' + Math.round(now / 1048576) + ' / ' + Math.round(all / 1048576) + ' MB' : 'Hazırlanır…'; }
+	} }).then(() => { box.remove(); document.getElementById('canvas').focus(); },
+		e => { console.error(e); note.textContent = 'Oyun açılmadı. Səhifəni yenilə. (' + (e.message || e) + ')'; });
+})();
+</script>
+</body>
+</html>
+
